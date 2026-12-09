@@ -32,15 +32,17 @@ include { softwareVersionsToYAML  } from './subworkflows/nf-core/utils_nfcore_pi
 workflow NF_DRAGEN_CGS {
 
     take:
-    mgi_samplesheet // channel: [ path(file) ]
-    samples         // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
+    samplesheet // channel: [ path(file) ]
+    qc_metrics  // channel: [ path(file) ]
+    samples     // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
 
     main:
     //
     // WORKFLOW: Run pipeline
     //
     DRAGEN_CGS (
-        mgi_samplesheet,
+        samplesheet,
+        qc_metrics,
         samples
     )
 
@@ -71,6 +73,7 @@ workflow {
         params.outdir,
         params.demux_outdir,
         params.input,
+        params.qc_metrics,
         params.fastq_list,
         params.bam_cram_list
     )
@@ -80,7 +83,8 @@ workflow {
     // WORKFLOW: Run main workflow
     //
     NF_DRAGEN_CGS (
-        PIPELINE_INITIALISATION.out.mgi_samplesheet,
+        PIPELINE_INITIALISATION.out.samplesheet,
+        PIPELINE_INITIALISATION.out.qc_metrics,
         PIPELINE_INITIALISATION.out.samples
     )
     ch_versions = ch_versions.mix(NF_DRAGEN_CGS.out.versions)

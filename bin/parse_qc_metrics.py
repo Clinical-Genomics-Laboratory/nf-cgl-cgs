@@ -121,11 +121,19 @@ def parse_args() -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(description="Find, parse, and create summary QC metric files.")
     parser.add_argument(
+        "-q",
+        "--qc_metrics",
+        nargs="*",
+        default=[],
+        help="QC metrics sheets (.xlsx with a 'QC Metrics' sheet, .csv, or .tsv) with ACCESSION NUMBER, RUN ID, "
+        "SAMPLE ID, Total DNA yield (ng), 260/280, and Library Input (ng) for each sample.",
+    )
+    parser.add_argument(
         "-m",
         "--mgi_worksheet",
         nargs="*",
         default=[],
-        help="Path to MGI worksheet that contains sequencing information for each sample.",
+        help="Deprecated: legacy MGI worksheets. Combined with --qc_metrics.",
     )
     parser.add_argument("-i", "--inputdir", required=True, help="Directory to search for QC metric files.")
     parser.add_argument("-o", "--outdir", help="Directory to save summary QC metric files.")
@@ -372,7 +380,9 @@ def main() -> None:
             os.path.join(outdir, f"{prefix}_{name}.xlsx"), index=False, sheet_name=sheet_name, engine="openpyxl"
         )
 
-    worksheet = load_worksheets(args.mgi_worksheet)
+    if args.mgi_worksheet:
+        logger.warning("--mgi_worksheet is deprecated; use --qc_metrics instead.")
+    worksheet = load_worksheets(args.qc_metrics + args.mgi_worksheet)
     qc_dfs = collect_qc_metrics(os.path.abspath(args.inputdir))
     align_sample_ids(qc_dfs, worksheet)
 

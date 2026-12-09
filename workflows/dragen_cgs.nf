@@ -19,13 +19,6 @@ include { TRANSFER_DATA_AWS                    } from '../modules/local/transfer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 */
 
-// Original input file - has not gone through XLSX -> CSV conversion
-if (params.input) {
-    ch_input_file = Channel.fromPath(params.input.split(',') as List).collect()
-} else {
-    ch_input_file = Channel.empty()
-}
-
 // Input FastQ list - combined with demultiplexed FastQ files when demultiplexing
 if (params.fastq_list) {
     ch_fastq_list = Channel.fromPath(params.fastq_list, checkIfExists: true)
@@ -103,6 +96,7 @@ workflow DRAGEN_CGS {
 
     take:
     ch_samplesheet  // channel: [ path(file) ]
+    ch_qc_metrics   // channel: [ path(file) ]
     ch_samples      // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
 
     main:
@@ -124,7 +118,7 @@ workflow DRAGEN_CGS {
     }
 
     //
-    // SUBWORKFLOW: Demultiplex samples
+    // SUBWORKFLOW: Demultiplex samples, or find FastQ files demultiplexed on board the sequencer if '--demux false'
     //
     if (params.input && params.illumina_rundir) {
         DEMULTIPLEX (
@@ -263,7 +257,7 @@ workflow DRAGEN_CGS {
     // MODULE: Parse QC metrics
     //
     PARSE_QC_METRICS (
-        ch_input_file.collect().ifEmpty([]),
+        ch_qc_metrics.collect().ifEmpty([]),
         ch_dragen_metrics.collect(),
         JOINT_GENOTYPING.out.metric_files.collect().ifEmpty([])
     )

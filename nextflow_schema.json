@@ -15,7 +15,13 @@
                 "input": {
                     "type": "string",
                     "format": "file-path",
-                    "description": "Path to samplesheet file with the following columns: Lane, Flowcell ID, Content_Desc, and Index."
+                    "description": "Comma-separated paths to CLE run samplesheets (<flowcell>_<date>_CLE_<run>.csv). Only cGS rows are used."
+                },
+                "qc_metrics": {
+                    "type": "string",
+                    "format": "file-path",
+                    "pattern": "^\\S+\\.(xlsx|csv|tsv)(,\\S+\\.(xlsx|csv|tsv))*$",
+                    "description": "Comma-separated paths to QC metrics spreadsheets (e.g. <date>_QCMetrics.xlsx) with the columns ACCESSION NUMBER, RUN ID, SAMPLE ID, Total DNA yield (ng), 260/280, and Library Input (ng). Only rows whose RUN ID contains cGS are used."
                 },
                 "fastq_list": {
                     "type": "string",
@@ -95,6 +101,26 @@
             "description": "",
             "default": "",
             "properties": {
+                "demux": {
+                    "type": "boolean",
+                    "description": "Demultiplex samples with DRAGEN. When false, copy the FastQ files demultiplexed on board the sequencer, listed in '<illumina_rundir>/<onboard_fastq_list>'.",
+                    "default": false
+                },
+                "onboard_copy_complete": {
+                    "type": "string",
+                    "description": "File marking that on-board analysis has finished copying, relative to each Illumina run directory (or absolute). With '--demux false', the pipeline waits for it before copying the on-board FastQ files.",
+                    "default": "Analysis/1/CopyComplete.txt"
+                },
+                "onboard_fastq_list": {
+                    "type": "string",
+                    "description": "On-board fastq list, relative to each Illumina run directory (or absolute), used when '--demux false'. The other files in its directory are saved as reports.",
+                    "default": "Analysis/1/Data/cGS/BCLConvert/fastq/Reports/fastq_list.csv"
+                },
+                "onboard_fastq_dir": {
+                    "type": "string",
+                    "description": "Directory of the on-board FastQ files, relative to each Illumina run directory (or absolute), used when '--demux false' to find FastQ files whose listed paths do not exist.",
+                    "default": "Analysis/1/Data/cGS/BCLConvert/fastq/cGS"
+                },
                 "demux_outdir": {
                     "type": "string",
                     "description": "The output directory to save the demultiplexed FastQ files.",

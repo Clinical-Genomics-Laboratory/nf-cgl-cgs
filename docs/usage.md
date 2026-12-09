@@ -7,7 +7,7 @@ Table of contents:
   - [Input parameters](#input-parameters)
     - [LSF cluster parameters](#lsf-cluster-parameters)
     - [DRAGEN parameters](#dragen-parameters)
-    - [Start by demultiplexing samples](#start-by-demultiplexing-samples)
+    - [Start from an Illumina run directory](#start-from-an-illumina-run-directory)
     - [Start from FastQ list](#start-from-fastq-list)
     - [Batch joint genotyping](#batch-joint-genotyping)
     - [Save QC metrics in different location](#save-qc-metrics-in-different-location)
@@ -169,44 +169,67 @@ Variant calls are annotated using the dbSNP database. Specify the location to th
 --dbsnp '[path to dbSNP VCF file]'
 ```
 
-### Start by demultiplexing samples
+### Start from an Illumina run directory
 
-To demultiplex samples, the demultiplexing parameter must be turned on and the location of the Illumina run directory and MGI samplesheet must be provided.
+Provide the Illumina run directory and the CLE samplesheets. By default (`--demux false`), the pipeline uses the FastQ files demultiplexed on board the sequencer. Use `--demux true` to demultiplex the BCL data with DRAGEN instead.
 
 #### Illumina run directory
 
-The Illumina run directory (or directories) containing BCL data for demultiplexing must be specified. Multiple directories can be provided as a comma-separated list. When multiple directories are provided, they are matched to samples using the `Flowcell ID` in the samplesheet.
+The Illumina run directory (or directories) must be specified. Multiple directories can be provided as a comma-separated list. Each directory is matched to a samplesheet by the flowcell at the end of its name, e.g. `20261202_LH00123_0195_A23NT72LT3` matches `23NT72LT3_20261202_CLE_195A.csv`.
 
 ```bash
 --illumina_rundir '[path to run directory 1],[path to run directory 2]'
 ```
 
-#### MGI samplesheet
+#### Demultiplexing
 
-An Excel (.xlsx) samplesheet with information about the samples to be demultiplexed must be provided. Multiple samplesheets can be supplied as a comma-separated list.
+| Parameter                 | Default                                                       | Description                                                                                                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--demux`                 | `false`                                                       | `true`: create a BCL Convert samplesheet and demultiplex with DRAGEN. `false`: copy the on-board FastQ files listed in `<illumina_rundir>/<onboard_fastq_list>`. Adapters are trimmed during alignment in both cases.                             |
+| `--onboard_copy_complete` | `Analysis/1/CopyComplete.txt`                                 | Empty file written when on-board analysis has finished copying, relative to each run directory (or absolute). With `--demux false`, the pipeline waits for it (checking every minute) after `RunCompletionStatus.xml` before copying FastQ files. |
+| `--onboard_fastq_list`    | `Analysis/1/Data/cGS/BCLConvert/fastq/Reports/fastq_list.csv` | On-board fastq list, relative to each run directory (or absolute), used when `--demux false`. The other files in its directory are saved as reports.                                                                                              |
+| `--onboard_fastq_dir`     | `Analysis/1/Data/cGS/BCLConvert/fastq/cGS`                    | Directory of the on-board FastQ files, relative to each run directory (or absolute), used when `--demux false`.                                                                                                                                   |
+
+With `--demux false`, rows of the on-board `fastq_list.csv` are matched to samples by `RGSM` (the `Sample ID`). The FastQ files of cGS samples are copied to the work directory, and saved to `--demux_outdir` with the on-board reports when it is set. FastQ paths in the list are used if they exist, otherwise they are found relative to the list or `--onboard_fastq_dir`, or by file name under `--onboard_fastq_dir`. Change these two parameters if the on-board output layout changes. The pipeline fails if the list is missing or a cGS sample has no rows in it.
+
+#### Samplesheets and QC metrics
+
+Provide the CLE run samplesheet of each flowcell (`<flowcell>_<date>_CLE_<run>.csv`) as a comma-separated list with `--input`, and the QC metrics spreadsheet with `--qc_metrics`. The pipeline fails if a QC metrics sheet is given to `--input` or a samplesheet to `--qc_metrics`. Only cGS rows are used: samplesheet rows whose `Project` contains `cGS` (e.g. `cGS`, `cGS_validation`) and QC metrics rows whose `RUN ID` contains `cGS`, ignoring case. Rows of other assays, such as ChromoSeq, are skipped.
 
 ```bash
---input '[path to samplesheet 1],[path to samplesheet 2]'
+--input '[path to samplesheet 1],[path to samplesheet 2]' \
+--qc_metrics '[path to QC metrics .xlsx]'
 ```
 
-##### MGI samplesheet example
+##### Samplesheet example
 
-```excel title="samplesheet.xlsx"
-Run Directory: /path/to/run/directory
-Lane    Flowcell ID    Content_Desc    Index    Exceptions
-2       237JMJLT3      Sample_1        AAG-ACC
-2       B237HVWLT3     Sample_2        AGC-GAG
-
+```csv title="23NT72LT3_20261202_CLE_195A.csv"
+Lanes*,Sample ID*,Index 1*,Index 2*,Barcode Mismatches Index 1*,Barcode Mismatches Index 2*,Sample_Project,Exceptions
+"1,2,3,4,5,6",26WCN-329CN001-PB,TAGCATAACC,GCTATGCGCA,1,1,cGS,
+"1,2,3,4,5,6",26WMO-329CS002-BM,ACGGTCAGGA,CGGCCTCGTT,1,1,ChromoSeq,
+"1,2,3,4,5,6",NA12878-Batch20261202-FCA,ACCGTTACAA,CTCATAGCGA,1,1,cGS,research
 ```
 
-| Column          | Description                                                                         |
-| --------------- | ----------------------------------------------------------------------------------- |
-| `Run Directory` | The path to the Illumina run directory.                                             |
-| `Lane`          | The lane number used on the instrument for each sample.                             |
-| `Flowcell ID`   | The ID of the flowcell used.                                                        |
-| `Content_Desc`  | The name of the sample.                                                             |
-| `Index`         | The indexes used during library prep, and should be in the format of Index1-Index2. |
-| `Exceptions`    | Note any exceptions for each sample.                                                |
+| Column                       | Description                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------- |
+| `Lanes`                      | Comma-separated lanes the sample was sequenced on.                              |
+| `Sample ID`                  | The name of the sample.                                                         |
+| `Index 1`, `Index 2`         | The indexes used during library prep.                                           |
+| `Project` (`Sample_Project`) | The assay: `cGS` for clinical samples, `cGS_validation` for validation samples. |
+| `Exceptions`                 | `research` for controls.                                                        |
+
+The flowcell is taken from the start of the filename. Barcode mismatch columns are not used.
+
+##### QC metrics example
+
+```excel title="20261202_QCMetrics.xlsx"
+ACCESSION NUMBER  RUN ID        SAMPLE ID          Total DNA yield (ng)  260/280  Library Input (ng)  Capture Input (ng)
+26WCN-329CN001    20261202_cGS  26WCN-329CN001-PB  4333.44               1.92     500
+```
+
+`--qc_metrics` accepts `.xlsx` (read from the first sheet), `.csv`, or `.tsv`, and several files as a comma-separated list. It can also be used without `--input`, e.g. with `--fastq_list`. Its rows are added to the summary QC workbooks in `<outdir>/QC_metrics/` by matching `SAMPLE ID` to the DRAGEN sample names.
+
+The filtered samplesheet and QC metrics are saved to `<outdir>/pipeline_info/`.
 
 ### Start from FastQ list
 
@@ -283,8 +306,9 @@ nextflow run \
   Clinical-Genomics-Laboratory/nf-cgl-cgs \
   -r v1.0.0 \
   -profile docker \
-  --input ./samplesheet.xlsx \
-  --illumina_rundir ./run_dir \
+  --input ./23NT72LT3_20261202_CLE_195A.csv \
+  --qc_metrics ./20261202_QCMetrics.xlsx \
+  --illumina_rundir ./20261202_LH00123_0195_A23NT72LT3 \
   --outdir ./results
 ```
 

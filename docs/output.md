@@ -20,19 +20,17 @@ The pipeline is built using [Nextflow](https://www.nextflow.io/) and processes d
 > [!NOTE]
 > Demultiplexing is an optional step. If FastQ files exist, input a `fastq_list.csv` to the `--fastq_list` parameter.
 
-Samples can be demultiplexed when the following parameters are used: `--input <mgi_samplesheet>` and `--illumina_rundir <run_dir>`. To save the demultiplexed data, use `--demux_outdir <dir_path>`.
+Samples are demultiplexed with DRAGEN when the following parameters are used: `--input <samplesheets>`, `--illumina_rundir <run_dir>`, and `--demux true`. To save the demultiplexed data, use `--demux_outdir <dir_path>`. With `--demux false` (default), the cGS FastQ files listed in `<run_dir>/Analysis/1/Data/cGS/BCLConvert/fastq/Reports/fastq_list.csv` (`--onboard_fastq_list`) are copied to the work directory instead, and saved here in the same layout when `--demux_outdir` is set, with the on-board demultiplex reports in `Reports/`.
 
 <details markdown="1">
 <summary>Output files</summary>
 
 - `<params.demux_outdir>/<params.batch_name>`
-
   - `dragen.time_metrics.csv`: Runtime log
   - `dragen-replay.json`: Log of commands and DRAGEN configurations for demultiplexing samples.
   - `*.fastq.gz`: File that contains biological sequence data and its corresponding quality scores.
 
 - `<params.demux_outdir>/<params.batch_name>/Logs/`
-
   - `*.log`: DRAGEN output logs.
   - `FastqComplete.txt`: Contains timestamp of when FastQ generation is complete.
 
