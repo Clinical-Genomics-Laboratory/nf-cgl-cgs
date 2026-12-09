@@ -5,13 +5,14 @@ import csv
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Dict, cast
+from typing import Any
 
 import pandas as pd
 
 __version__ = "1.0.0"
 
 TRANS_TABLE = str.maketrans("ATCG", "TAGC")
+OUTPUT_COLS = ["Lane", "Sample_ID", "Index", "Index2"]
 
 
 def parse_args() -> argparse.Namespace:
@@ -20,125 +21,102 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("-r", "--rundir", required=True, type=Path, help="Path to the Illumina run folder")
     parser.add_argument("-s", "--samplesheet", required=True, type=Path, help="Path to the samplesheet")
     parser.add_argument(
-        "-c",
-        "--checkindexes",
+        "-c", "--checkindexes", action="store_true", help="Reverse complement indexes according to the RunInfo."
+    )
+    parser.add_argument(
+        "--trim_adapters",
         action="store_true",
-        default=False,
-        help="Reverse complement indexes according to the RunInfo.",
+        help="Enable adapter trimming using --adapter_read1/--adapter_read2 (default: off).",
     )
     parser.add_argument(
-        "--adapter_read1",
-        default="AGATCGGAAGAGCACACGTCTGAAC",
-        help="Adapter sequence for Read 1.",
+        "--umi",
+        action="store_true",
+        help="Treat the 9 cycles after the first 10 index1 cycles as a UMI (I10U9). Default: non-UMI (I10N9).",
     )
-    parser.add_argument(
-        "--adapter_read2",
-        default="AGATCGGAAGAGCGTCGTGTAGGGA",
-        help="Adapter sequence for Read 2.",
-    )
-    parser.add_argument("-v", "--version", action="version", version="%(prog)s: " + __version__)
+    parser.add_argument("--adapter_read1", default="AGATCGGAAGAGCACACGTCTGAAC", help="Adapter sequence for Read 1.")
+    parser.add_argument("--adapter_read2", default="AGATCGGAAGAGCGTCGTGTAGGGA", help="Adapter sequence for Read 2.")
+    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s: {__version__}")
     args = parser.parse_args()
 
-    if not args.rundir.exists():
+    if not args.rundir.is_dir():
         parser.error(f"The directory {args.rundir} does not exist.")
-
-    if not args.samplesheet.exists():
+    if not args.samplesheet.is_file():
         parser.error(f"The file {args.samplesheet} does not exist.")
 
     return args
 
 
-def reverse_complement(seq: str) -> str:
-    """Return the reverse complement of a DNA sequence."""
-    return seq.translate(TRANS_TABLE)[::-1]
-
-
-def get_text_from_xml(element: ET.Element, tag: str) -> str:
-    """Safely extract text from an XML element."""
+def get_text(element: ET.Element, tag: str) -> str:
+    """Extract stripped text from a child XML element, raising if missing or empty."""
     found = element.find(tag)
-    if found is None or found.text is None:
+    if found is None or not found.text:
         raise ValueError(f"Tag '{tag}' not found or empty in XML.")
     return found.text.strip()
 
 
-def _parse_novaseq_x_plus(root: ET.Element, run_dir: Path, run_info: Dict[str, Any]) -> None:
+def parse_xml(path: Path) -> ET.Element:
+    """Parse an XML file, raising a clear error if it is missing."""
+    if not path.is_file():
+        raise ValueError(f"{path.name} file not found in {path.parent}")
+    return ET.parse(path).getroot()
+
+
+def _parse_novaseq_x_plus(root: ET.Element, run_dir: Path) -> dict[str, Any]:
     """Parse NovaSeq X Plus specific parameters."""
-    planned_reads = root.find(".//PlannedReads")
-    if planned_reads is not None:
-        for el in planned_reads.findall("Read"):
-            read_name = el.attrib.get("ReadName", "")
-            cycles = el.attrib.get("Cycles", "0")
-            run_info[f"{read_name}Cycles"] = int(cycles)
+    run_info: dict[str, Any] = {
+        f"{el.get('ReadName', '')}Cycles": int(el.get("Cycles", "0")) for el in root.iterfind(".//PlannedReads/Read")
+    }
+    run_info.update(
+        FlowCellType=get_text(root, "FlowCellType"),
+        InstrumentType=get_text(root, "InstrumentType"),
+        Instrument=get_text(root, "InstrumentSerialNumber"),
+        Side=get_text(root, "Side"),
+    )
 
-    run_info["FlowCellType"] = get_text_from_xml(root, "FlowCellType")
-    run_info["InstrumentType"] = get_text_from_xml(root, "InstrumentType")
-    run_info["Instrument"] = get_text_from_xml(root, "InstrumentSerialNumber")
-    run_info["Side"] = get_text_from_xml(root, "Side")
+    # Flowcell and reagent consumable details
+    for el in root.iterfind("ConsumableInfo/ConsumableInfo"):
+        el_type = el.findtext("Type")
+        if el_type == "FlowCell":
+            run_info["FlowCellType"] = get_text(el, "Mode")
+            run_info["Flowcell"] = get_text(el, "SerialNumber")
+            run_info["FlowCellLotNumber"] = get_text(el, "LotNumber")
+        elif el_type == "Reagent":
+            run_info["ReagentLotNumber"] = get_text(el, "LotNumber")
 
-    # Find the serial number of the flowcell
-    consumable_info = root.find("ConsumableInfo")
-    if consumable_info is not None:
-        for el in consumable_info.findall("ConsumableInfo"):
-            el_type = el.find("Type")
-            if el_type is not None and el_type.text:
-                if el_type.text == "FlowCell":
-                    run_info["FlowCellType"] = get_text_from_xml(el, "Mode")
-                    run_info["Flowcell"] = get_text_from_xml(el, "SerialNumber")
-                    run_info["FlowCellLotNumber"] = get_text_from_xml(el, "LotNumber")
-                elif el_type.text == "Reagent":
-                    run_info["ReagentLotNumber"] = get_text_from_xml(el, "LotNumber")
+    # Index orientation from RunInfo.xml (index reads in run order: Index1, Index2)
+    index_reads = [r for r in parse_xml(run_dir / "RunInfo.xml").iterfind(".//Read") if r.get("IsIndexedRead") == "Y"]
+    for i, key in enumerate(("Index1Reverse", "Index2Reverse")):
+        is_rc = i < len(index_reads) and index_reads[i].get("IsReverseComplement") == "Y"
+        run_info[key] = "Y" if is_rc else "N"
 
-    # Parse RunInfo.xml for index orientation
-    run_info_path = run_dir / "RunInfo.xml"
-    if not run_info_path.exists():
-        raise ValueError("RunInfo.xml file not found in the specified directory")
-
-    tree = ET.parse(run_info_path)
-    ri_root = tree.getroot()
-    run_info_reads = ri_root.findall(".//Read")
-
-    run_info["Index1Reverse"] = "N"
-    run_info["Index2Reverse"] = "N"
-
-    if len(run_info_reads) > 1 and run_info_reads[1].attrib.get("IsReverseComplement") == "Y":
-        run_info["Index1Reverse"] = "Y"
-    if len(run_info_reads) > 2 and run_info_reads[2].attrib.get("IsReverseComplement") == "Y":
-        run_info["Index2Reverse"] = "Y"
+    return run_info
 
 
-def _parse_legacy_novaseq(root: ET.Element, run_info: Dict[str, Any]) -> None:
+def _parse_legacy_novaseq(root: ET.Element) -> dict[str, Any]:
     """Parse legacy NovaSeq 6000 specific parameters."""
-    run_info["Read1Cycles"] = int(get_text_from_xml(root, ".//Read1NumberOfCycles"))
-    run_info["Read2Cycles"] = int(get_text_from_xml(root, ".//Read2NumberOfCycles"))
-    run_info["Index1Cycles"] = int(get_text_from_xml(root, ".//IndexRead1NumberOfCycles"))
-    run_info["Index2Cycles"] = int(get_text_from_xml(root, ".//IndexRead2NumberOfCycles"))
-    run_info["Flowcell"] = get_text_from_xml(root, ".//FlowCellSerialBarcode")
+    return {
+        "Read1Cycles": int(get_text(root, ".//Read1NumberOfCycles")),
+        "Read2Cycles": int(get_text(root, ".//Read2NumberOfCycles")),
+        "Index1Cycles": int(get_text(root, ".//IndexRead1NumberOfCycles")),
+        "Index2Cycles": int(get_text(root, ".//IndexRead2NumberOfCycles")),
+        "Flowcell": get_text(root, ".//FlowCellSerialBarcode"),
+        "FlowCellType": "UNKNOWN",
+        "InstrumentType": "UNKNOWN",
+        "Instrument": "UNKNOWN",
+        "Side": "UNKNOWN",
+        "Index1Reverse": "N",
+        "Index2Reverse": "Y",
+    }
 
-    run_info["FlowCellType"] = "UNKNOWN"
-    run_info["InstrumentType"] = "UNKNOWN"
-    run_info["Instrument"] = "UNKNOWN"
-    run_info["Side"] = "UNKNOWN"
-    run_info["Index1Reverse"] = "N"
-    run_info["Index2Reverse"] = "Y"
 
-
-def parse_run_info(run_dir: Path) -> Dict[str, Any]:
-    """Parse RunInfo.xml and RunParameters.xml files to extract run information."""
-    run_params_path = run_dir / "RunParameters.xml"
-    if not run_params_path.exists():
-        raise ValueError("RunParameters.xml file not found in the specified directory")
-
-    tree = ET.parse(run_params_path)
-    root = tree.getroot()
-    run_info: Dict[str, Any] = {}
-    run_info["RunID"] = get_text_from_xml(root, "RunId")
-
-    # Check for NovaSeq Xplus run parameters
+def parse_run_info(run_dir: Path) -> dict[str, Any]:
+    """Parse RunParameters.xml (and RunInfo.xml for NovaSeq X Plus) to extract run information."""
+    root = parse_xml(run_dir / "RunParameters.xml")
     if root.find(".//PlannedReads") is not None:
-        _parse_novaseq_x_plus(root, run_dir, run_info)
+        run_info = _parse_novaseq_x_plus(root, run_dir)
     else:
-        _parse_legacy_novaseq(root, run_info)
-
+        run_info = _parse_legacy_novaseq(root)
+    run_info["RunID"] = get_text(root, "RunId")
     return run_info
 
 
@@ -146,103 +124,99 @@ def read_samplesheet(file_path: Path) -> pd.DataFrame:
     """Read samplesheet from either xlsx or csv file."""
     if file_path.suffix == ".xlsx":
         try:
-            return pd.read_excel(file_path, header=0)
+            return pd.read_excel(file_path)
         except ImportError:
             sys.exit("Error: 'openpyxl' is required to read Excel files. Please install it.")
-    return pd.read_csv(file_path, header=0)
+    return pd.read_csv(file_path)
 
 
-def process_samplesheet(df: pd.DataFrame, run_info: Dict[str, Any], check_indexes: bool) -> pd.DataFrame:
-    """Process the samplesheet DataFrame."""
-    df.rename(columns={"Content_Desc": "Sample_ID"}, inplace=True)
+def reverse_complement(seqs: pd.Series) -> pd.Series:
+    """Return the reverse complement of each DNA sequence in a Series."""
+    return seqs.str.translate(TRANS_TABLE).str[::-1]
 
-    split_df = df["Index"].astype(str).str.split("-", n=1, expand=True)
-    df["Index"] = split_df[0]
-    df["Index2"] = split_df[1] if split_df.shape[1] > 1 else ""
+
+def process_samplesheet(df: pd.DataFrame, run_info: dict[str, Any], check_indexes: bool) -> pd.DataFrame:
+    """Normalize sample ID and index columns, optionally reverse complementing indexes."""
+    df = df.rename(columns={"Content_Desc": "Sample_ID"})
+
+    # Indexes are either in separate Index and Index2 columns or combined as '<Index>-<Index2>' in Index
+    if "Index2" not in df:
+        split_df = df["Index"].astype(str).str.split("-", n=1, expand=True)
+        df["Index"] = split_df[0]
+        df["Index2"] = split_df[1] if split_df.shape[1] > 1 else ""
 
     df[["Index", "Index2"]] = df[["Index", "Index2"]].fillna("")
 
     if check_indexes:
-        if run_info["Index1Reverse"] == "Y":
-            df["Index"] = df["Index"].str.translate(TRANS_TABLE).str[::-1]
-
-        if run_info["Index2Reverse"] == "Y":
-            df["Index2"] = df["Index2"].str.translate(TRANS_TABLE).str[::-1]
+        for col, key in (("Index", "Index1Reverse"), ("Index2", "Index2Reverse")):
+            if run_info[key] == "Y":
+                df[col] = reverse_complement(df[col])
 
     return df
 
 
-def generate_cycle_string(run_info: Dict[str, Any]) -> str:
-    """Generate the OverrideCycles string for BCLConvert."""
-    if run_info["Index1Cycles"] < 19:
-        print(f"Number of cycles needs to be >=19, but is {run_info['Index1Cycles']}", file=sys.stderr)
-        sys.exit(1)
+def generate_cycle_string(run_info: dict[str, Any], umi: bool = False) -> str:
+    """Generate the OverrideCycles string for BCLConvert.
 
-    cycle_str = f"Y{run_info['Read1Cycles']};I10U9"
-    if run_info["Index1Cycles"] > 19:
-        cycle_str += f"N{run_info['Index1Cycles'] - 19}"
+    Index1 is I10 followed by 9 cycles that are either read as a UMI (U9) or skipped (N9).
+    """
+    index1, index2 = run_info["Index1Cycles"], run_info["Index2Cycles"]
+    if index1 < 19:
+        sys.exit(f"Number of cycles needs to be >=19, but is {index1}")
 
-    cycle_str += ";I10"
-    if run_info["Index2Cycles"] > 10:
-        cycle_str += f"N{run_info['Index2Cycles'] - 10}"
-
-    cycle_str += f";Y{run_info['Read2Cycles']}"
-    return cycle_str
+    index1_str = f"I10{'U' if umi else 'N'}9" + (f"N{index1 - 19}" if index1 > 19 else "")
+    index2_str = "I10" + (f"N{index2 - 10}" if index2 > 10 else "")
+    return ";".join([f"Y{run_info['Read1Cycles']}", index1_str, index2_str, f"Y{run_info['Read2Cycles']}"])
 
 
 def prepare_demux_sheet(df: pd.DataFrame) -> pd.DataFrame:
-    """Prepare the DataFrame for the demux samplesheet."""
+    """Expand comma-separated lanes into one row per lane and select/sort output columns."""
     df = df.assign(Lane=df["Lane"].astype(str).str.split(",")).explode("Lane")
     df["Lane"] = df["Lane"].astype(int)
-
-    output_cols = ["Lane", "Sample_ID", "Index", "Index2"]
-    df_output = df[output_cols].copy()
-
-    if not df_output.empty:
-        df_output = df_output.sort_values(by=output_cols)
-
-    return cast(pd.DataFrame, df_output)
+    return df[OUTPUT_COLS].sort_values(by=OUTPUT_COLS)
 
 
-def write_demux_sheet(df: pd.DataFrame, run_info: Dict[str, Any], cycle_str: str, adapter1: str, adapter2: str) -> None:
+def write_demux_sheet(
+    df: pd.DataFrame,
+    run_info: dict[str, Any],
+    cycle_str: str,
+    adapter1: str,
+    adapter2: str,
+    trim_adapters: bool = False,
+) -> None:
     """Write the BCLConvert demux samplesheet."""
-    output_filename = f"{run_info['RunID']}.demux_samplesheet.csv"
-    with open(output_filename, "w") as outfile:
+    settings = ["[BCLConvert_Settings]"]
+    if trim_adapters:
+        settings += ["AdapterBehavior,trim", f"AdapterRead1,{adapter1}", f"AdapterRead2,{adapter2}"]
+    settings.append(f"OverrideCycles,{cycle_str}")
+
+    with open(f"{run_info['RunID']}.demux_samplesheet.csv", "w") as outfile:
         outfile.write("[Header]\nFileFormatVersion,2\n\n")
-        outfile.write(
-            f"[BCLConvert_Settings]\nAdapterBehavior,trim\n"
-            f"AdapterRead1,{adapter1}\n"
-            f"AdapterRead2,{adapter2}\n"
-            f"OverrideCycles,{cycle_str}\n\n"
-        )
+        outfile.write("\n".join(settings) + "\n\n")
         outfile.write("[BCLConvert_Data]\n")
-        df.to_csv(outfile, mode="a", header=True, index=False)
+        df.to_csv(outfile, index=False)
 
 
-def write_run_info(run_info: Dict[str, Any]) -> None:
-    """Write the runinfo dict to a CSV file."""
-    run_info_filename = f"{run_info['Flowcell']}.runinfo.csv"
-    with open(run_info_filename, "w", newline="") as cfile:
+def write_run_info(run_info: dict[str, Any]) -> None:
+    """Write the runinfo dict to a CSV file with sorted keys for deterministic output."""
+    keys = sorted(run_info)
+    with open(f"{run_info['Flowcell']}.runinfo.csv", "w", newline="") as cfile:
         writer = csv.writer(cfile)
-        # Sort keys for deterministic output
-        keys = sorted(run_info.keys())
         writer.writerow(keys)
-        writer.writerow([run_info[key] for key in keys])
+        writer.writerow(run_info[key] for key in keys)
 
 
-def main():
+def main() -> None:
     """Main entry point for the script."""
     args = parse_args()
     run_info = parse_run_info(args.rundir)
 
-    df = read_samplesheet(args.samplesheet)
-    df = process_samplesheet(df, run_info, args.checkindexes)
+    df = process_samplesheet(read_samplesheet(args.samplesheet), run_info, args.checkindexes)
+    cycle_str = generate_cycle_string(run_info, args.umi)
 
-    cycle_str = generate_cycle_string(run_info)
-
-    df_output = prepare_demux_sheet(df)
-
-    write_demux_sheet(df_output, run_info, cycle_str, args.adapter_read1, args.adapter_read2)
+    write_demux_sheet(
+        prepare_demux_sheet(df), run_info, cycle_str, args.adapter_read1, args.adapter_read2, args.trim_adapters
+    )
     write_run_info(run_info)
 
 
