@@ -8,6 +8,7 @@ include { CREATE_DEMULTIPLEX_SAMPLESHEET   } from '../../modules/local/create_de
 include { CREATE_DEMUX_FASTQ_LIST          } from '../../modules/local/create_demux_fastq_list'
 include { DRAGEN_DEMULTIPLEX               } from '../../modules/local/dragen_demultiplex'
 include { INPUT_CHECK as VERIFY_FASTQ_LIST } from '../../subworkflows/local/input_check'
+include { STAGE_ONBOARD_FASTQ              } from '../../modules/local/stage_onboard_fastq'
 
 
 // Validate illumina run completion status
@@ -51,6 +52,9 @@ def validate_run = { f ->
 ========================================================================================
     SUBWORKFLOW TO DEMULTIPLEX DATA
 ========================================================================================
+    With '--demux true', samples are demultiplexed with DRAGEN. Otherwise, the FastQ files demultiplexed on board
+    the sequencer, listed in '<illumina run dir>/<params.onboard_fastq_list>', are copied.
+    Either way, FastQ files are saved to '--demux_outdir' when it is set.
 */
 
 workflow DEMULTIPLEX {
@@ -95,7 +99,29 @@ workflow DEMULTIPLEX {
                                 it
                             }
             }
-            ch_illumina_run_dir = ch_illumina_run_dir.mix(chNew.map(validate_run))
+            def chRun = chNew.map(validate_run)
+
+            // On-board FastQ files are only complete once on-board analysis has copied them, marked by an empty file.
+            // Poll rather than watch, as the analysis directory may not exist yet.
+            if (!params.demux) {
+                def copyComplete = file("${dir}/${params.onboard_copy_complete}")
+                def chCopyComplete
+                if (copyComplete.exists()) {
+                    log.info "[DEMULTIPLEX] ${copyComplete} file exists – continuing."
+                    chCopyComplete = Channel.of(copyComplete)
+                } else {
+                    log.info "[DEMULTIPLEX] Waiting for ${copyComplete} …"
+                    chCopyComplete = Channel.interval('1min')
+                                        .filter{ copyComplete.exists() }
+                                        .take(1)
+                                        .map{
+                                            log.info "[DEMULTIPLEX] ${copyComplete} appeared – continuing."
+                                            copyComplete
+                                        }
+                }
+                chRun = chRun.combine(chCopyComplete).map{ run_dir, copy_complete -> run_dir }
+            }
+            ch_illumina_run_dir = ch_illumina_run_dir.mix(chRun)
         }
     }
 
@@ -116,8 +142,10 @@ workflow DEMULTIPLEX {
                                 samplesheet.text = columns.join(',') + '\n' +
                                     rows.collect{ r ->
                                         columns.collect{ c ->
-                                            def value = r[c]
-                                            c == 'Lane' ? "\"${value}\"" : value
+                                            def value = (r[c] ?: '').toString()
+                                            c == 'Lane' || value.contains(',') || value.contains('"')
+                                                ? "\"${value.replace('"', '""')}\""
+                                                : value
                                         }.join(',')
                                     }.join('\n')
                                 [ flowcell, samplesheet ]
@@ -139,53 +167,72 @@ workflow DEMULTIPLEX {
                                 illumina_run_dir
                         }
 
-    //
-    // MODULE: Create demultiplex samplesheet
-    //
-    CREATE_DEMULTIPLEX_SAMPLESHEET (
-        ch_demux_data
-    )
-    ch_versions = ch_versions.mix(CREATE_DEMULTIPLEX_SAMPLESHEET.out.versions)
+    // Count distinct flowcells, so output directories are only named by flowcell when there is more than one
+    ch_flowcell_count = ch_demux_data
+                            .map{ flowcell, samplesheet, illumina_run_dir -> flowcell }
+                            .unique()
+                            .count()
 
-    // Determine how many distinct flowcells will be demultiplexed, based on the 'samplesheet' channel output
-    def ch_demux_flowcell_count = CREATE_DEMULTIPLEX_SAMPLESHEET.out.samplesheet
-                                    .map{ it[0] }
-                                    .unique()
-                                    .count()
+    // Flowcell specific channel: [ val(meta), path(samplesheet), path(illumina run dir) ]
+    addFlowcellMeta = {
+        flowcell, samplesheet, illumina_run_dir, flowcell_count ->
+            [ [ 'flowcell': flowcell_count > 1 ? flowcell : '' ], samplesheet, illumina_run_dir ]
+    }
 
-    //
-    // MODULE: Demultiplex samples
-    //
-    DRAGEN_DEMULTIPLEX (
-        CREATE_DEMULTIPLEX_SAMPLESHEET.out.samplesheet
-            .join(ch_demux_data.map{ flowcell, samplesheet, rundir -> [ flowcell, rundir ] }, by: 0)
-            .combine(ch_demux_flowcell_count)
-            .map{ flowcell, samplesheet, illumina_run_dir, flowcell_count ->
-                def meta = [ 'flowcell': flowcell_count > 1 ? flowcell : '' ]
-                [ meta, samplesheet, illumina_run_dir ]
-            }
-    )
-    ch_versions = ch_versions.mix(DRAGEN_DEMULTIPLEX.out.versions)
+    if (params.demux) {
+        //
+        // MODULE: Create demultiplex samplesheet
+        //
+        CREATE_DEMULTIPLEX_SAMPLESHEET (
+            ch_demux_data
+        )
+        ch_versions = ch_versions.mix(CREATE_DEMULTIPLEX_SAMPLESHEET.out.versions)
 
-    //
-    // SUBWORKFLOW: Verify fastq_list.csv, grouping FastQ files from all flowcells and the input FastQ list by accession
-    //
-    VERIFY_FASTQ_LIST (
-        [],
-        DRAGEN_DEMULTIPLEX.out.fastq_list.map{ meta, fastq_list -> fastq_list }.mix(ch_fastq_list),
-        Channel.empty()
-    )
-    ch_versions = ch_versions.mix(VERIFY_FASTQ_LIST.out.versions)
+        //
+        // MODULE: Demultiplex samples
+        //
+        DRAGEN_DEMULTIPLEX (
+            CREATE_DEMULTIPLEX_SAMPLESHEET.out.samplesheet
+                .join(ch_demux_data.map{ flowcell, samplesheet, rundir -> [ flowcell, rundir ] }, by: 0)
+                .combine(ch_flowcell_count)
+                .map(addFlowcellMeta)
+        )
+        ch_versions    = ch_versions.mix(DRAGEN_DEMULTIPLEX.out.versions)
+        ch_fastq_lists = DRAGEN_DEMULTIPLEX.out.fastq_list
+    } else {
+        //
+        // MODULE: Copy FastQ files demultiplexed on board the sequencer, listed in
+        //         '<illumina run dir>/<params.onboard_fastq_list>', to the work directory
+        //
+        STAGE_ONBOARD_FASTQ (
+            ch_demux_data
+                .combine(ch_flowcell_count)
+                .map(addFlowcellMeta)
+        )
+        ch_versions    = ch_versions.mix(STAGE_ONBOARD_FASTQ.out.versions)
+        ch_fastq_lists = STAGE_ONBOARD_FASTQ.out.fastq_list
+    }
 
     //
     // MODULE: Create 'fastq_list.csv' report for each flowcell, keeping the FastQ paths in the work directory
     //
     if (params.demux_outdir) {
         CREATE_DEMUX_FASTQ_LIST (
-            DRAGEN_DEMULTIPLEX.out.fastq_list
+            ch_fastq_lists
         )
         ch_versions = ch_versions.mix(CREATE_DEMUX_FASTQ_LIST.out.versions)
     }
+
+    //
+    // SUBWORKFLOW: Verify fastq_list.csv, grouping FastQ files from all flowcells and the input FastQ list by accession
+    //
+    VERIFY_FASTQ_LIST (
+        [],
+        [],
+        ch_fastq_lists.map{ meta, fastq_list -> fastq_list }.mix(ch_fastq_list),
+        Channel.empty()
+    )
+    ch_versions = ch_versions.mix(VERIFY_FASTQ_LIST.out.versions)
 
     emit:
     samples  = VERIFY_FASTQ_LIST.out.samples  // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]

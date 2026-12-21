@@ -121,11 +121,19 @@ def parse_args() -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(description="Find, parse, and create summary QC metric files.")
     parser.add_argument(
+        "-q",
+        "--qc_metrics",
+        nargs="*",
+        default=[],
+        help="QC metrics sheets (.xlsx with a 'QC Metrics' sheet, .csv, or .tsv) with ACCESSION NUMBER, RUN ID, "
+        "SAMPLE ID, Total DNA yield (ng), 260/280, and Library Input (ng) for each sample.",
+    )
+    parser.add_argument(
         "-m",
         "--mgi_worksheet",
         nargs="*",
         default=[],
-        help="Path to MGI worksheet that contains sequencing information for each sample.",
+        help="Deprecated: legacy MGI worksheets. Combined with --qc_metrics.",
     )
     parser.add_argument("-i", "--inputdir", required=True, help="Directory to search for QC metric files.")
     parser.add_argument("-o", "--outdir", help="Directory to save summary QC metric files.")
@@ -326,6 +334,28 @@ def align_sample_ids(qc_dfs: dict[str, pd.DataFrame], worksheet: pd.DataFrame) -
             df["SAMPLE ID"] = df["SAMPLE ID"].replace(remap)
 
 
+def filter_worksheet_to_samples(worksheet: pd.DataFrame, qc_dfs: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Keep only worksheet rows for samples processed by the workflow.
+
+    Args:
+        worksheet: Combined MGI worksheet.
+        qc_dfs: Parsed QC DataFrames.
+
+    Returns:
+        Worksheet rows whose SAMPLE ID has DRAGEN metrics.
+    """
+    processed_ids = {str(s_id).strip() for df in qc_dfs.values() for s_id in df["SAMPLE ID"].dropna()} - {""}
+    if not processed_ids:
+        logger.warning("No DRAGEN metric files found; QC metrics sheet rows will not be included.")
+
+    keep = worksheet["SAMPLE ID"].fillna("").astype(str).str.strip().isin(processed_ids)
+    dropped = worksheet.loc[~keep, "SAMPLE ID"].tolist()
+    if dropped:
+        logger.info("Excluding %d QC metrics sheet rows not processed by the workflow: %s", len(dropped), dropped)
+
+    return pd.DataFrame(worksheet[keep]).reset_index(drop=True)
+
+
 def merge_on_sample_id(dfs: list[pd.DataFrame]) -> pd.DataFrame:
     """Outer merge DataFrames on SAMPLE ID, skipping empty ones after the first.
 
@@ -372,9 +402,12 @@ def main() -> None:
             os.path.join(outdir, f"{prefix}_{name}.xlsx"), index=False, sheet_name=sheet_name, engine="openpyxl"
         )
 
-    worksheet = load_worksheets(args.mgi_worksheet)
+    if args.mgi_worksheet:
+        logger.warning("--mgi_worksheet is deprecated; use --qc_metrics instead.")
+    worksheet = load_worksheets(args.qc_metrics + args.mgi_worksheet)
     qc_dfs = collect_qc_metrics(os.path.abspath(args.inputdir))
     align_sample_ids(qc_dfs, worksheet)
+    worksheet = filter_worksheet_to_samples(worksheet, qc_dfs)
 
     mgi_qc = merge_on_sample_id([worksheet] + [qc_dfs[key] for key in ["mapping", "wgs", "qc_region"]])
     write_excel(mgi_qc.rename(columns=MGI_COLUMN_RENAMES).filter(items=MGI_QC_COLUMNS), "MGI_QC", "MGI QC metrics")

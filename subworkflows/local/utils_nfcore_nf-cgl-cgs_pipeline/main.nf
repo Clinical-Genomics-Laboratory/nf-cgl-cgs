@@ -37,7 +37,8 @@ workflow PIPELINE_INITIALISATION {
     nextflow_cli_args //   array: List of positional nextflow CLI args
     outdir            //  string: The output directory where the results will be saved
     demux_outdir      //  string: The output directory where the demultiplexed data will be saved
-    input             //  string: Path to input MGI samplesheet
+    input             //  string: Comma-separated paths to CLE run samplesheets
+    qc_metrics        //  string: Comma-separated paths to QC metrics sheets
     fastq_list        //  string: Path to input fastq_list.csv
     bam_cram_list     //  string: Path to input bam_cram_list.csv
 
@@ -81,21 +82,23 @@ workflow PIPELINE_INITIALISATION {
     validateInputParameters()
 
     //
-    // Create channel from input file provided through params.input. When demultiplexing, the FastQ list is
-    // processed in DEMULTIPLEX instead, so its samples are combined with demultiplexed FastQ files before alignment.
+    // Create channel from input files provided through params.input and params.qc_metrics. When FastQ files come from an Illumina run
+    // directory, the FastQ list is processed in DEMULTIPLEX instead, so its samples are combined with them before alignment.
     //
     def demultiplex = input && params.illumina_rundir
     INPUT_CHECK (
         input         ?: [],
+        qc_metrics    ?: [],
         fastq_list && !demultiplex ? Channel.fromPath(fastq_list, checkIfExists: true) : Channel.empty().ifEmpty([]),
         bam_cram_list              ? Channel.fromPath(bam_cram_list, checkIfExists: true) : Channel.empty().ifEmpty([])
     )
     ch_versions = ch_versions.mix(INPUT_CHECK.out.versions)
 
     emit:
-    samples         = INPUT_CHECK.out.samples          // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
-    mgi_samplesheet = INPUT_CHECK.out.mgi_samplesheet  // channel: [ path(file) ]
-    versions        = ch_versions                      // channel: [ path(file) ]
+    samples     = INPUT_CHECK.out.samples      // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
+    samplesheet = INPUT_CHECK.out.samplesheet  // channel: [ path(file) ]
+    qc_metrics  = INPUT_CHECK.out.qc_metrics   // channel: [ path(file) ]
+    versions    = ch_versions                  // channel: [ path(file) ]
 
 }
 
@@ -114,7 +117,7 @@ workflow PIPELINE_COMPLETION {
     outdir          //    path: Path to output directory where results will be published
     monochrome_logs // boolean: Disable ANSI colour codes in log output
     hook_url        //  string: hook URL for notifications
-    multiqc_report  //  string: Path to MultiQC report
+    multiqc_report  // channel: [ [ path(file), ... ] ] Input samplesheets and All QC metrics report to attach to the summary email, emitted as one list
 
     main:
 

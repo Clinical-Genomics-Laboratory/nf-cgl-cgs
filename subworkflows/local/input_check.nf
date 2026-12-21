@@ -6,6 +6,7 @@
 
 include { CONVERT_XLSX_TO_CSV } from '../../modules/local/convert_xlsx_to_csv'
 include { CREATE_FASTQ_LIST   } from '../../modules/local/create_fastq_list'
+include { PARSE_SAMPLESHEETS  } from '../../modules/local/parse_samplesheets'
 include { UPDATE_SAMPLE_NAME  } from '../../modules/local/update_sample_name'
 
 /*
@@ -17,7 +18,8 @@ include { UPDATE_SAMPLE_NAME  } from '../../modules/local/update_sample_name'
 workflow INPUT_CHECK {
 
     take:
-    mgi_samplesheet  //  string: Path to input MGI samplesheet
+    input_files      //  string: Comma-separated paths to CLE run samplesheets
+    qc_metrics_files //  string: Comma-separated paths to QC metrics sheets
     ch_fastq_list    //  channel: [ path(file) ]
     ch_bam_cram_list //  channel: [ path(file) ]
 
@@ -25,7 +27,8 @@ workflow INPUT_CHECK {
     ch_versions         = Channel.empty()
     ch_samples          = Channel.empty()
     ch_bam_cram_samples = Channel.empty()
-    ch_mgi_samplesheet  = Channel.empty()
+    ch_samplesheet      = Channel.empty()
+    ch_qc_metrics       = Channel.empty()
 
     /*
     ================================================================================
@@ -49,27 +52,52 @@ workflow INPUT_CHECK {
 
     /*
     ================================================================================
-                        Process input MGI samplesheet
+                        Process input samplesheets and QC metrics
     ================================================================================
     */
 
-    if (mgi_samplesheet) {
-        mgi_files   = mgi_samplesheet.split(',') as List
-        samplesheet = Channel.fromPath(mgi_files, checkIfExists: true)
+    if (input_files || qc_metrics_files) {
+        def splitPaths = { it ? it.split(',').collect{ path -> path.trim() }.findAll() : [] }
+        sheet_files      = splitPaths(input_files)
+        qc_metrics_paths = splitPaths(qc_metrics_files)
 
-        // Verify MGI samplesheet has a file extension in [xlsx,csv,tsv]
-        if (mgi_files.any{ hasExtension(it, '.xlsx') }) {
-            CONVERT_XLSX_TO_CSV (
-                samplesheet
-            )
-            ch_versions        = ch_versions.mix(CONVERT_XLSX_TO_CSV.out.versions)
-            ch_mgi_samplesheet = ch_mgi_samplesheet.mix(CONVERT_XLSX_TO_CSV.out.csv)
-
-        } else if (mgi_files.any{ hasExtension(it, '.csv') || hasExtension(it, '.tsv') }) {
-            ch_mgi_samplesheet = ch_mgi_samplesheet.mix(samplesheet)
-        } else {
-            error("MGI samplesheet input does not end in '.{xlsx,csv,tsv}'!")
+        unsupported_files = (sheet_files + qc_metrics_paths).findAll{ !['.xlsx', '.csv', '.tsv'].any{ ext -> hasExtension(it, ext) } }
+        if (unsupported_files) {
+            error("Input sheets must end in '.{xlsx,csv,tsv}': ${unsupported_files.join(', ')}")
         }
+
+        // Tag each sheet with its type so both types can share one conversion step
+        ch_sheets = Channel.empty()
+            .mix(
+                sheet_files      ? Channel.fromPath(sheet_files, checkIfExists: true).map{ [ 'input', it ] }           : Channel.empty(),
+                qc_metrics_paths ? Channel.fromPath(qc_metrics_paths, checkIfExists: true).map{ [ 'qc_metrics', it ] } : Channel.empty()
+            )
+            .map{ type, file -> [ [ id: file.baseName, type: type ], file ] }
+            .branch{ meta, file ->
+                xlsx: hasExtension(file, '.xlsx')
+                text: true
+            }
+
+        //
+        // MODULE: Convert XLSX sheets to CSV
+        //
+        CONVERT_XLSX_TO_CSV (
+            ch_sheets.xlsx
+        )
+        ch_versions = ch_versions.mix(CONVERT_XLSX_TO_CSV.out.versions.first())
+
+        ch_text_sheets = ch_sheets.text.mix(CONVERT_XLSX_TO_CSV.out.csv)
+
+        //
+        // MODULE: Keep assay rows of run samplesheets and QC metrics sheets
+        //
+        PARSE_SAMPLESHEETS (
+            ch_text_sheets.filter{ meta, file -> meta.type == 'input' }.map{ meta, file -> file }.collect().ifEmpty([]),
+            ch_text_sheets.filter{ meta, file -> meta.type == 'qc_metrics' }.map{ meta, file -> file }.collect().ifEmpty([])
+        )
+        ch_versions    = ch_versions.mix(PARSE_SAMPLESHEETS.out.versions)
+        ch_samplesheet = PARSE_SAMPLESHEETS.out.samplesheet
+        ch_qc_metrics  = PARSE_SAMPLESHEETS.out.qc_metrics
     }
 
     /*
@@ -197,7 +225,8 @@ workflow INPUT_CHECK {
 
     emit:
     samples         = ch_samples          // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
-    mgi_samplesheet = ch_mgi_samplesheet  // channel: [ path(file) ]
+    samplesheet     = ch_samplesheet      // channel: [ path(file) ]
+    qc_metrics      = ch_qc_metrics       // channel: [ path(file) ]
     versions        = ch_versions         // channel: [ path(file) ]
 
 }

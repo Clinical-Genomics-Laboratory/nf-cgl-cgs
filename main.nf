@@ -32,20 +32,23 @@ include { softwareVersionsToYAML  } from './subworkflows/nf-core/utils_nfcore_pi
 workflow NF_DRAGEN_CGS {
 
     take:
-    mgi_samplesheet // channel: [ path(file) ]
-    samples         // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
+    samplesheet // channel: [ path(file) ]
+    qc_metrics  // channel: [ path(file) ]
+    samples     // channel: [ val(meta), path(reads), path(fastq_list), path(alignment_file) ]
 
     main:
     //
     // WORKFLOW: Run pipeline
     //
     DRAGEN_CGS (
-        mgi_samplesheet,
+        samplesheet,
+        qc_metrics,
         samples
     )
 
     emit:
-    versions = DRAGEN_CGS.out.versions
+    qc_metrics = DRAGEN_CGS.out.qc_metrics
+    versions   = DRAGEN_CGS.out.versions
 }
 
 /*
@@ -71,6 +74,7 @@ workflow {
         params.outdir,
         params.demux_outdir,
         params.input,
+        params.qc_metrics,
         params.fastq_list,
         params.bam_cram_list
     )
@@ -80,7 +84,8 @@ workflow {
     // WORKFLOW: Run main workflow
     //
     NF_DRAGEN_CGS (
-        PIPELINE_INITIALISATION.out.mgi_samplesheet,
+        PIPELINE_INITIALISATION.out.samplesheet,
+        PIPELINE_INITIALISATION.out.qc_metrics,
         PIPELINE_INITIALISATION.out.samples
     )
     ch_versions = ch_versions.mix(NF_DRAGEN_CGS.out.versions)
@@ -97,6 +102,20 @@ workflow {
         )
 
     //
+    // Attach the input samplesheets (--input) and the All QC metrics report to the summary email.
+    // They are emitted as one list, as completionEmail() only attaches the first item it receives.
+    //
+    ch_email_attachments = Channel
+        .fromList(params.input ? params.input.toString().tokenize(',')*.trim().findAll() : [])
+        .map{ path -> file(path) }
+        .mix(
+            NF_DRAGEN_CGS.out.qc_metrics
+                .flatten()
+                .filter{ qc_file -> qc_file.name.endsWith('_All_QC.xlsx') }
+        )
+        .collect()
+
+    //
     // SUBWORKFLOW: Run completion tasks
     //
     PIPELINE_COMPLETION (
@@ -106,7 +125,7 @@ workflow {
         params.outdir,
         params.monochrome_logs,
         params.hook_url,
-        Channel.of([])
+        ch_email_attachments
     )
 
 }

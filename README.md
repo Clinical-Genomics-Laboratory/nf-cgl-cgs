@@ -18,7 +18,7 @@
 
 ## Pipeline summary
 
-This pipeline can demultiplex samples if requested or start from a `fastq_list.csv` file generated from already demultiplexed data.
+This pipeline uses the FastQ files demultiplexed on board the sequencer, demultiplexes samples with DRAGEN if `--demux true`, or starts from a `fastq_list.csv` file generated from already demultiplexed data. Only cGS rows of the CLE samplesheets and QC metrics spreadsheet are used.
 
 This this pipeline will perform the following:
 
@@ -45,9 +45,11 @@ nextflow run \
   Clinical-Genomics-Laboratory/nf-cgl-cgs \
   -r v1.0.0 \
   -profile <docker/singularity/institute> \
-  --input "samplesheet_1.xlsx,samplesheet_2.xlsx" \
+  --input "<FLOWCELL_1>_<DATE>_CLE_<RUN>.csv,<FLOWCELL_2>_<DATE>_CLE_<RUN>.csv" \
+  --qc_metrics <DATE>_QCMetrics.xlsx \
   --illumina_rundir "<RUNDIR_1>,<RUNDIR_2>" \
   --batch_name 20240717_cGS \
+  --demux true \
   --demux_outdir <DEMUX OUTDIR> \
   --outdir <OUTDIR>
 ```
