@@ -289,6 +289,10 @@ After the analysis is complete, the specified files can be synchronized to an AW
 --transfer_data true
 ```
 
+### Summary email attachments
+
+When `--email` is set and the pipeline completes successfully, the summary email has the input samplesheets (`--input`) and the All QC metrics report created by the pipeline (`<batch_name>_All_QC.xlsx`) attached. Files larger than `--max_multiqc_email_size` (default `25.MB`) are not attached. Attachments require `sendmail`; with `--plaintext_email`, or if the email falls back to `mail`, it is sent without them.
+
 ### Validation samples
 
 Use this parameter to treat all input samples as validation samples. This will align and joint genotype all samples, regardless of their accession format.

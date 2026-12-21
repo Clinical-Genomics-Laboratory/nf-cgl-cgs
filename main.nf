@@ -47,7 +47,8 @@ workflow NF_DRAGEN_CGS {
     )
 
     emit:
-    versions = DRAGEN_CGS.out.versions
+    qc_metrics = DRAGEN_CGS.out.qc_metrics
+    versions   = DRAGEN_CGS.out.versions
 }
 
 /*
@@ -101,6 +102,20 @@ workflow {
         )
 
     //
+    // Attach the input samplesheets (--input) and the All QC metrics report to the summary email.
+    // They are emitted as one list, as completionEmail() only attaches the first item it receives.
+    //
+    ch_email_attachments = Channel
+        .fromList(params.input ? params.input.toString().tokenize(',')*.trim().findAll() : [])
+        .map{ path -> file(path) }
+        .mix(
+            NF_DRAGEN_CGS.out.qc_metrics
+                .flatten()
+                .filter{ qc_file -> qc_file.name.endsWith('_All_QC.xlsx') }
+        )
+        .collect()
+
+    //
     // SUBWORKFLOW: Run completion tasks
     //
     PIPELINE_COMPLETION (
@@ -110,7 +125,7 @@ workflow {
         params.outdir,
         params.monochrome_logs,
         params.hook_url,
-        Channel.of([])
+        ch_email_attachments
     )
 
 }

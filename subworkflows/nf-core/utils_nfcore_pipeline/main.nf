@@ -281,7 +281,9 @@ def attachMultiqcReport(multiqc_report) {
 def completionEmail(summary_params, email, email_on_fail, plaintext_email, outdir, monochrome_logs=true, multiqc_report=null) {
 
     // Set up the e-mail variables
-    def subject = "[$workflow.manifest.name] Successful: $workflow.runName"
+    // Local change: successful runs use "<batch_name> transferred OK", with the same default batch name as conf/modules.config
+    def batch_name = params.batch_name ?: new java.util.Date().format('yyyyMMdd') + '_CGS'
+    def subject    = "${batch_name} transferred OK"
     if (!workflow.success) {
         subject = "[$workflow.manifest.name] FAILED: $workflow.runName"
     }

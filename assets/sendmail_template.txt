@@ -14,7 +14,7 @@ Content-Transfer-Encoding: base64
 Content-ID: <nfcorepipelinelogo>
 Content-Disposition: inline; filename="Clinical-Genomics-Laboratory-nf-cgl-cgs_logo_light.png"
 
-<% out << new File("$projectDir/assets/Clinical-Genomics-Laboratory-nf-cgl-cgs_logo_light.png").
+<% out << new File("$projectDir/assets/nf-core-nf-cgl-cgs_logo_light.png").
     bytes.
     encodeBase64().
     toString().
@@ -26,17 +26,19 @@ Content-Disposition: inline; filename="Clinical-Genomics-Laboratory-nf-cgl-cgs_l
     join( '\n' ) %>
 
 <%
+// mqcFile holds every file to attach (see PIPELINE_COMPLETION), not only a MultiQC report
 if (mqcFile){
-def mqcFileObj = new File("$mqcFile")
-if (mqcFileObj.length() < mqcMaxSize){
+[mqcFile].flatten().findAll().each { attachment ->
+def fileObj = new File("$attachment")
+if (fileObj.length() < mqcMaxSize){
+def contentType = fileObj.getName().endsWith('.xlsx') ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : fileObj.getName().endsWith('.csv') ? 'text/csv' : fileObj.getName().endsWith('.tsv') ? 'text/tab-separated-values' : 'application/octet-stream'
 out << """
 --nfcoremimeboundary
-Content-Type: text/html; name=\"multiqc_report\"
+Content-Type: ${contentType}; name=\"${fileObj.getName()}\"
 Content-Transfer-Encoding: base64
-Content-ID: <mqcreport>
-Content-Disposition: attachment; filename=\"${mqcFileObj.getName()}\"
+Content-Disposition: attachment; filename=\"${fileObj.getName()}\"
 
-${mqcFileObj.
+${fileObj.
     bytes.
     encodeBase64().
     toString().
@@ -47,7 +49,7 @@ ${mqcFileObj.
     flatten().
     join( '\n' )}
 """
-}}
+}}}
 %>
 
 --nfcoremimeboundary--

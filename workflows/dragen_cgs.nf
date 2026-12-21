@@ -365,7 +365,8 @@ workflow DRAGEN_CGS {
                     )
 
     emit:
-    versions = ch_versions
+    qc_metrics = PARSE_QC_METRICS.out.qc_metrics // channel: [ path(file) ]
+    versions   = ch_versions
 
 }
 
